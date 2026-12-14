@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Мини-игры</title>
+<meta name="claude:search" content="Мини-игры для Telegram Mini App: платформер Пробежка, Ловец яиц и падающие блоки. Управление кнопками и касаниями.">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#10131c;--card:#1b2030;--fg:#eef1f8;--mut:#8b93a7;--acc:#4f8cff;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;touch-action:manipulation}
+body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+[hidden]{display:none!important}
+#menu{height:100%;padding:20px 16px;overflow:auto}
+h1{margin:4px 0 16px;font-size:24px}
+.card{display:flex;gap:14px;align-items:center;width:100%;background:var(--card);border:0;border-radius:16px;padding:16px;margin-bottom:12px;color:var(--fg);text-align:left;font:inherit}
+.card:active{transform:scale(.98)}
+.card i{font-style:normal;font-size:38px}
+.card b{display:block;font-size:18px}.card span{color:var(--mut);font-size:13px}
+#game{height:100%;display:flex;flex-direction:column;align-items:center}
+#bar{width:100%;display:flex;justify-content:space-between;align-items:center;padding:8px 14px;gap:8px}
+#bar button{background:var(--card);color:var(--fg);border:0;border-radius:10px;padding:8px 12px;font:inherit}
+#hud{font-weight:600;font-size:15px}
+#wrap{position:relative;flex:1;display:flex;align-items:center;justify-content:center;width:100%;min-height:0}
+canvas{background:#000;border-radius:10px;touch-action:none}
+#ctl{display:flex;gap:10px;padding:10px 12px 14px;justify-content:center;flex-wrap:wrap;width:100%}
+#ctl button{flex:1;max-width:96px;min-width:56px;height:60px;border:0;border-radius:14px;background:var(--card);color:var(--fg);font-size:24px;touch-action:none}
+#ctl button.on{background:var(--acc)}
+#ctl.grid{display:grid;grid-template-columns:repeat(2,96px);justify-content:center}
+#ov{position:absolute;inset:0;background:rgba(8,10,16,.82);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;border-radius:10px}
+#ov h2{margin:0;font-size:26px}#ov p{margin:0;color:var(--mut)}
+#ov button{background:var(--acc);color:#fff;border:0;border-radius:12px;padding:12px 22px;font:inherit;font-size:17px}
+#ov button.s{background:var(--card)}
+</style>
+</head>
+<body>
+<div id="menu">
+  <h1>🎮 Мини-игры</h1>
+  <button class="card" data-g="run"><i>🏃</i><div><b>Пробежка</b><span>Платформер: беги, прыгай, собирай монеты</span><br><span id="b-run"></span></div></button>
+  <button class="card" data-g="eggs"><i>🥚</i><div><b>Ловец яиц</b><span>Лови яйца корзиной, не дай им разбиться</span><br><span id="b-eggs"></span></div></button>
+  <button class="card" data-g="blocks"><i>🧱</i><div><b>Блоки</b><span>Складывай фигуры в линии</span><br><span id="b-blocks"></span></div></button>
+</div>
+<div id="game" hidden>
+  <div id="bar"><button id="back">← Меню</button><div id="hud"></div></div>
+  <div id="wrap"><canvas id="c"></canvas><div id="ov" hidden></div></div>
+  <div id="ctl"></div>
+</div>
+<script>
+"use strict";
+const tg = window.Telegram && window.Telegram.WebApp;
+try { tg && (tg.ready(), tg.expand(), tg.disableVerticalSwipes && tg.disableVerticalSwipes()); } catch (e) {}
+const $ = s => document.querySelector(s), cv = $("#c"), cx = cv.getContext("2d");
+const hap = t => { try { tg && tg.HapticFeedback.impactOccurred(t || "light"); } catch (e) {} };
+const best = (k, v) => { try { if (v != null && v > (+localStorage["best_" + k] || 0)) localStorage["best_" + k] = v; return +localStorage["best_" + k] || 0; } catch (e) { return 0; } };
+const rnd = (a, b) => a + Math.random() * (b - a);
+let G = null, cur = null, raf = 0, lastT = 0, over = false;
+const held = {}, edge = {};
+
+/* ---------- ввод ---------- */
+function press(n) { if (!held[n]) edge[n] = 1; held[n] = 1; }
+function release(n) { held[n] = 0; }
+const KEYS = { ArrowLeft: "left", a: "left", ArrowRight: "right", d: "right", ArrowUp: "up", w: "up", " ": "up", ArrowDown: "down", s: "down", z: "rot", x: "drop" };
+addEventListener("keydown", e => { const n = KEYS[e.key]; if (n && G) { e.preventDefault(); if (!e.repeat) press(n); } });
+addEventListener("keyup", e => { const n = KEYS[e.key]; if (n) release(n); });
+
+function buildControls(list, grid) {
+  const c = $("#ctl"); c.innerHTML = ""; c.className = grid ? "grid" : "";
+  list.forEach(([label, name]) => {
+    const b = document.createElement("button"); b.textContent = label;
+    const dn = e => { e.preventDefault(); b.classList.add("on"); press(name); hap(); };
+    const up = e => { e.preventDefault(); b.classList.remove("on"); release(name); };
+    b.addEventListener("pointerdown", dn);
+    ["pointerup", "pointercancel", "pointerleave"].forEach(t => b.addEventListener(t, up));
+    b.addEventListener("contextmenu", e => e.preventDefault());
+    c.appendChild(b);
+  });
+}
+
+/* ---------- каркас ---------- */
+function fit() {
+  if (!G) return;
+  const wrap = $("#wrap"), aw = wrap.clientWidth - 8, ah = wrap.clientHeight - 4;
+  const s = Math.max(0.2, Math.min(aw / G.W, ah / G.H)), d = Math.min(devicePixelRatio || 1, 2);
+  cv.style.width = G.W * s + "px"; cv.style.height = G.H * s + "px";
+  cv.width = G.W * s * d; cv.height = G.H * s * d;
+  cx.setTransform(s * d, 0, 0, s * d, 0, 0);
+}
+addEventListener("resize", () => setTimeout(fit, 50));
+
+function openGame(id) {
+  cur = id; G = GAMES[id]; over = false;
+  $("#menu").hidden = true; $("#game").hidden = false; $("#ov").hidden = true;
+  buildControls(G.ctl, G.grid);
+  Object.keys(held).forEach(k => held[k] = 0); Object.keys(edge).forEach(k => edge[k] = 0);
+  fit(); G.init(); lastT = performance.now();
+  cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
+  try { tg && (tg.BackButton.show(), tg.BackButton.onClick(toMenu)); } catch (e) {}
+  history.replaceState(null, "", "#" + id);
+}
+function toMenu() {
+  cancelAnimationFrame(raf); G = null; cur = null;
+  $("#game").hidden = true; $("#menu").hidden = false;
+  for (const k in GAMES) $("#b-" + k).textContent = "🏆 Рекорд: " + best(k);
+  try { tg && tg.BackButton.hide(); } catch (e) {}
+  history.replaceState(null, "", location.pathname);
+}
+function loop(t) {
+  if (!G) return;
+  const dt = Math.min(0.05, (t - lastT) / 1000); lastT = t;
+  if (!over) G.update(dt);
+  for (const k in edge) edge[k] = 0;
+  G.draw(); $("#hud").textContent = G.hud();
+  raf = requestAnimationFrame(loop);
+}
+function finish(title, score, win) {
+  over = true; hap(win ? "medium" : "heavy");
+  const b = best(cur, score), ov = $("#ov"); ov.hidden = false;
+  ov.innerHTML = `<h2>${title}</h2><p>Счёт: ${score}</p><p>🏆 Рекорд: ${b}</p><button id="again">Играть снова</button><button class="s" id="tomenu">В меню</button>`;
+  $("#again").onclick = () => openGame(cur); $("#tomenu").onclick = toMenu;
+}
+$("#back").onclick = toMenu;
+document.querySelectorAll(".card").forEach(c => c.onclick = () => openGame(c.dataset.g));
+document.addEventListener("contextmenu", e => e.preventDefault());
+
+const GAMES = {};
+
+/* ---------- 1. Пробежка (платформер) ---------- */
+(() => {
+  const W = 360, H = 240, GY = 192, T = 24, COLS = 150, FX = (COLS - 3) * T;
+  let p, gaps, enemies, coins, score, lives, inv, safeX, camX, t;
+  const isGap = x => { const c = Math.floor(x / T); return gaps.some(g => c >= g[0] && c < g[0] + g[1]); };
+  GAMES.run = {
+    W, H, grid: false,
+    ctl: [["◀", "left"], ["▶", "right"], ["⬆️", "up"]],
+    init() {
+      gaps = []; enemies = []; coins = []; score = 0; lives = 3; inv = 0; camX = 0; t = 0;
+      for (let c = 12; c < COLS - 8; c += Math.floor(rnd(7, 12))) {
+        const r = Math.random();
+        if (r < 0.4) { gaps.push([c, Math.floor(rnd(2, 4))]); c += 3; }
+        else if (r < 0.8) enemies.push({ x: c * T, y: GY - 16, d: -1, x0: c * T, alive: true });
+        for (let i = 0; i < 3; i++) coins.push({ x: (c + i) * T + 12, y: GY - rnd(40, 70), got: false });
+      }
+      p = { x: 40, y: GY - 22, vx: 0, vy: 0, w: 16, h: 22, on: true, face: 1 }; safeX = 40;
+    },
+    update(dt) {
+      t += dt; inv = Math.max(0, inv - dt);
+      const dir = (held.right ? 1 : 0) - (held.left ? 1 : 0);
+      p.vx = dir * 120; if (dir) p.face = dir;
+      if (edge.up && p.on) { p.vy = -310; p.on = false; hap(); }
+      if (!held.up && p.vy < -120) p.vy = -120;
+      p.vy += 900 * dt; p.x = Math.max(0, p.x + p.vx * dt); const py = p.y; p.y += p.vy * dt;
+      const cxm = p.x + p.w / 2;
+      if (p.vy >= 0 && py + p.h <= GY + 4 && p.y + p.h >= GY && !isGap(cxm)) { p.y = GY - p.h; p.vy = 0; p.on = true; safeX = p.x; }
+      else if (p.y + p.h < GY - 1 || isGap(cxm)) p.on = false;
+      if (p.y > H + 40) { lives--; hap("heavy"); if (lives <= 0) return finish("Игра окончена", score, false); p.x = Math.max(20, safeX - 30); p.y = GY - p.h; p.vy = 0; inv = 1.5; }
+      for (const e of enemies) if (e.alive) {
+        e.x += e.d * 35 * dt; if (Math.abs(e.x - e.x0) > 50) e.d *= -1;
+        if (p.x < e.x + 16 && p.x + p.w > e.x && p.y < e.y + 16 && p.y + p.h > e.y) {
+          if (p.vy > 60 && py + p.h <= e.y + 8) { e.alive = false; p.vy = -220; score += 5; hap("medium"); }
+          else if (inv <= 0) { lives--; inv = 1.5; p.vy = -200; hap("heavy"); if (lives <= 0) return finish("Игра окончена", score, false); }
+        }
+      }
+      for (const c of coins) if (!c.got && Math.abs(c.x - cxm) < 14 && Math.abs(c.y - (p.y + 11)) < 16) { c.got = true; score++; }
+      if (p.x > FX - 8) finish("🎉 Уровень пройден!", score + lives * 5, true);
+      camX = Math.max(0, Math.min(COLS * T - W, p.x - 120));
+    },
+    draw() {
+      cx.fillStyle = "#79c7ff"; cx.fillRect(0, 0, W, H);
+      cx.fillStyle = "rgba(255,255,255,.85)";
+      for (let i = 0; i < 8; i++) { const x = ((i * 190 - camX * 0.3) % 1400 + 1400) % 1400 - 60; cx.beginPath(); cx.ellipse(x, 40 + (i % 3) * 22, 30, 12, 0, 0, 7); cx.fill(); }
+      cx.save(); cx.translate(-camX, 0);
+      for (let c = Math.floor(camX / T); c < Math.floor((camX + W) / T) + 2; c++) {
+        if (gaps.some(g => c >= g[0] && c < g[0] + g[1])) continue;
+        cx.fillStyle = "#6b4423"; cx.fillRect(c * T, GY, T, H - GY); cx.fillStyle = "#3fae49"; cx.fillRect(c * T, GY, T, 6);
+      }
+      cx.font = "18px serif"; cx.textBaseline = "alphabetic";
+      cx.fillText("🚩", FX, GY - 2);
+      for (const c of coins) if (!c.got) cx.fillText("🪙", c.x - 9, c.y + 6);
+      for (const e of enemies) if (e.alive) cx.fillText("🐞", e.x - 1, e.y + 16);
+      if (inv <= 0 || Math.floor(t * 12) % 2) {
+        cx.fillStyle = "#3b82f6"; cx.fillRect(p.x, p.y + 8, p.w, p.h - 8);
+        cx.fillStyle = "#fcd9b6"; cx.fillRect(p.x + 2, p.y + 2, 12, 8);
+        cx.fillStyle = "#16a34a"; cx.fillRect(p.x, p.y, 16, 4); cx.fillRect(p.face > 0 ? p.x + 8 : p.x - 2, p.y + 2, 10, 3);
+        cx.fillStyle = "#222"; cx.fillRect(p.x + (p.face > 0 ? 10 : 4), p.y + 5, 2, 2);
+      }
+      cx.restore();
+    },
+    hud() { return "❤️".repeat(Math.max(0, lives)) + "  🪙 " + score; }
+  };
+})();
+
+/* ---------- 2. Ловец яиц ---------- */
+(() => {
+  const W = 360, H = 260;
+  const SIDE = [-1, -1, 1, 1], LV = [0, 1, 0, 1];
+  const start = i => ({ x: SIDE[i] < 0 ? 28 : 332, y: LV[i] ? 150 : 70 });
+  const endp = i => ({ x: SIDE[i] < 0 ? 128 : 232, y: LV[i] ? 190 : 110 });
+  let eggs, fox, score, lives, spawn, flash, speed;
+  const setFox = i => { if (fox !== i) hap(); fox = i; };
+  cv.addEventListener("pointerdown", e => {
+    if (cur !== "eggs") return; const r = cv.getBoundingClientRect();
+    const right = (e.clientX - r.left) / r.width > 0.5, low = (e.clientY - r.top) / r.height > 0.5;
+    setFox((right ? 2 : 0) + (low ? 1 : 0));
+  });
+  GAMES.eggs = {
+    W, H, grid: true,
+    ctl: [["↖️", "tl"], ["↗️", "tr"], ["↙️", "bl"], ["↘️", "br"]],
+    init() { eggs = []; fox = 0; score = 0; lives = 3; spawn = 0.8; flash = [0, 0, 0, 0]; speed = 0.32; },
+    update(dt) {
+      if (edge.tl) setFox(0); if (edge.bl) setFox(1); if (edge.tr) setFox(2); if (edge.br) setFox(3);
+      speed = 0.32 + Math.min(0.5, score * 0.008);
+      spawn -= dt;
+      if (spawn <= 0) { eggs.push({ c: Math.floor(Math.random() * 4), t: 0 }); spawn = Math.max(0.6, 1.5 - score * 0.02) * rnd(0.8, 1.2); }
+      for (let i = 0; i < 4; i++) flash[i] = Math.max(0, flash[i] - dt);
+      for (const e of eggs) e.t += speed * dt;
+      for (const e of eggs.filter(e => e.t >= 1)) {
+        if (e.c === fox) { score++; hap(); } else { lives--; flash[e.c] = 0.5; hap("heavy"); }
+      }
+      eggs = eggs.filter(e => e.t < 1);
+      if (lives <= 0) finish("Игра окончена", score, false);
+    },
+    draw() {
+      cx.fillStyle = "#2b3a55"; cx.fillRect(0, 0, W, H);
+      cx.strokeStyle = "#c58b4a"; cx.lineWidth = 6; cx.lineCap = "round";
+      for (let i = 0; i < 4; i++) { const a = start(i), b = endp(i); cx.beginPath(); cx.moveTo(a.x, a.y); cx.lineTo(b.x, b.y); cx.stroke(); }
+      cx.font = "26px serif"; cx.textAlign = "center"; cx.textBaseline = "middle";
+      for (let i = 0; i < 4; i++) { const a = start(i); cx.fillText("🐔", a.x + SIDE[i] * 4, a.y - 14); }
+      cx.font = "20px serif";
+      for (const e of eggs) { const a = start(e.c), b = endp(e.c); cx.fillText("🥚", a.x + (b.x - a.x) * e.t, a.y + (b.y - a.y) * e.t - 4); }
+      for (let i = 0; i < 4; i++) if (flash[i] > 0) { const b = endp(i); cx.fillText("💥", b.x + SIDE[i] * 10, b.y + 14); }
+      const b = endp(fox); cx.font = "30px serif";
+      cx.fillText("🦊", 180, LV[fox] ? 190 : 110);
+      cx.font = "26px serif"; cx.fillText("🧺", b.x + SIDE[fox] * 6, b.y + 6);
+      cx.strokeStyle = "rgba(255,255,255,.25)"; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(180, 20); cx.lineTo(180, 240); cx.moveTo(10, 130); cx.lineTo(350, 130); cx.stroke();
+      cx.textAlign = "start"; cx.textBaseline = "alphabetic";
+    },
+    hud() { return "❤️".repeat(Math.max(0, lives)) + "  🥚 " + score; }
+  };
+})();
+
+/* ---------- 3. Блоки ---------- */
+(() => {
+  const C = 14, COLS = 10, ROWS = 18, W = 220, H = 252;
+  const SH = { I: [[1, 1, 1, 1]], O: [[1, 1], [1, 1]], T: [[0, 1, 0], [1, 1, 1]], S: [[0, 1, 1], [1, 1, 0]], Z: [[1, 1, 0], [0, 1, 1]], L: [[0, 0, 1], [1, 1, 1]], J: [[1, 0, 0], [1, 1, 1]] };
+  const COL = { I: "#38bdf8", O: "#facc15", T: "#c084fc", S: "#4ade80", Z: "#f87171", L: "#fb923c", J: "#818cf8" };
+  let b, pc, nx, bag, score, lines, acc, rep;
+  const rot = m => m[0].map((_, i) => m.map(r => r[i]).reverse());
+  const next = () => { if (!bag.length) bag = Object.keys(SH).sort(() => Math.random() - 0.5); const k = bag.pop(); return { k, m: SH[k].map(r => r.slice()) }; };
+  const fits = (m, x, y) => m.every((r, j) => r.every((v, i) => !v || (x + i >= 0 && x + i < COLS && y + j < ROWS && (y + j < 0 || !b[y + j][x + i]))));
+  const spawn = () => { pc = nx; nx = next(); pc.x = Math.floor((COLS - pc.m[0].length) / 2); pc.y = 0; if (!fits(pc.m, pc.x, pc.y)) finish("Стакан полон", score, false); };
+  const lock = () => {
+    pc.m.forEach((r, j) => r.forEach((v, i) => { if (v && pc.y + j >= 0) b[pc.y + j][pc.x + i] = pc.k; }));
+    const keep = b.filter(r => r.some(v => !v)), n = ROWS - keep.length;
+    if (n) { b = Array.from({ length: n }, () => Array(COLS).fill(0)).concat(keep); lines += n; score += [0, 100, 300, 500, 800][n] * lvl(); hap("medium"); }
+    spawn();
+  };
+  const lvl = () => Math.floor(lines / 10) + 1;
+  const down = () => { if (fits(pc.m, pc.x, pc.y + 1)) { pc.y++; return true; } lock(); return false; };
+  const move = d => { if (fits(pc.m, pc.x + d, pc.y)) pc.x += d; };
+  const turn = () => { const m = rot(pc.m); for (const k of [0, -1, 1, -2, 2]) if (fits(m, pc.x + k, pc.y)) { pc.m = m; pc.x += k; return; } };
+  let sx, sy;
+  cv.addEventListener("pointerdown", e => { sx = e.clientX; sy = e.clientY; });
+  cv.addEventListener("pointerup", e => {
+    if (cur !== "blocks" || over || sx == null) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (Math.abs(dx) < 12 && Math.abs(dy) < 12) turn(); else if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 1 : -1); else if (dy > 0) { while (down()); }
+    sx = null;
+  });
+  GAMES.blocks = {
+    W, H, grid: false,
+    ctl: [["◀", "left"], ["⟳", "rot"], ["▶", "right"], ["▼", "down"], ["⏬", "drop"]],
+    init() { b = Array.from({ length: ROWS }, () => Array(COLS).fill(0)); bag = []; score = 0; lines = 0; acc = 0; rep = 0; nx = next(); spawn(); },
+    update(dt) {
+      if (edge.left) { move(-1); rep = -0.18; } if (edge.right) { move(1); rep = -0.18; }
+      if (held.left || held.right) { rep += dt; if (rep > 0.07) { rep = 0; move(held.left ? -1 : 1); } }
+      if (edge.rot) turn();
+      if (edge.drop) { let n = 0; while (fits(pc.m, pc.x, pc.y + 1)) { pc.y++; n++; } score += n * 2; lock(); acc = 0; return; }
+      acc += dt * (held.down ? 14 : 1);
+      const iv = Math.max(0.07, 0.8 * Math.pow(0.86, lvl() - 1));
+      while (acc >= iv && !over) { acc -= iv; down(); }
+    },
+    draw() {
+      cx.fillStyle = "#0b0e16"; cx.fillRect(0, 0, W, H);
+      cx.fillStyle = "#141926"; cx.fillRect(0, 0, COLS * C, ROWS * C);
+      const cell = (x, y, c, a) => { cx.globalAlpha = a || 1; cx.fillStyle = c; cx.fillRect(x * C + 1, y * C + 1, C - 2, C - 2); cx.globalAlpha = 1; };
+      b.forEach((r, j) => r.forEach((v, i) => v && cell(i, j, COL[v])));
+      if (pc && !over) {
+        let gy = pc.y; while (fits(pc.m, pc.x, gy + 1)) gy++;
+        pc.m.forEach((r, j) => r.forEach((v, i) => { if (v) { cell(pc.x + i, gy + j, COL[pc.k], 0.22); cell(pc.x + i, pc.y + j, COL[pc.k]); } }));
+      }
+      cx.fillStyle = "#8b93a7"; cx.font = "11px system-ui"; cx.fillText("ДАЛЬШЕ", 150, 18);
+      nx.m.forEach((r, j) => r.forEach((v, i) => { if (v) { cx.fillStyle = COL[nx.k]; cx.fillRect(150 + i * 12, 28 + j * 12, 11, 11); } }));
+      cx.fillStyle = "#eef1f8"; cx.fillText("СЧЁТ", 150, 100); cx.fillText(score, 150, 114);
+      cx.fillText("ЛИНИИ", 150, 140); cx.fillText(lines, 150, 154);
+      cx.fillText("УРОВЕНЬ", 150, 180); cx.fillText(lvl(), 150, 194);
+    },
+    hud() { return "🧱 Счёт " + score; }
+  };
+})();
+
+/* ---------- старт ---------- */
+toMenu();
+const ALIAS = { mario: "run", wolf: "eggs", tetris: "blocks" };
+const qg = new URLSearchParams(location.search).get("game");
+const h = ALIAS[qg] || qg || ALIAS[location.hash.slice(1)] || location.hash.slice(1);
+if (GAMES[h]) openGame(h);
+</script>
+</body>
+</html>
